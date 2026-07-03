@@ -1,0 +1,405 @@
+// prisma/schema.prisma
+// Source of truth: 03_DATABASE_AND_API.md
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ----------------------------- ENUMS -----------------------------
+
+enum Role {
+  ADMIN
+  CUSTOMER
+  AGENT
+}
+
+enum AuthProvider {
+  LOCAL
+  GOOGLE
+}
+
+enum UserStatus {
+  ACTIVE
+  INACTIVE
+}
+
+enum AvailabilityStatus {
+  AVAILABLE
+  OFFLINE
+}
+
+enum ShipmentType {
+  INTRA
+  INTER
+}
+
+enum OrderType {
+  B2B
+  B2C
+}
+
+enum PaymentMethod {
+  PREPAID
+  COD
+}
+
+enum RateCardStatus {
+  ACTIVE
+  INACTIVE
+}
+
+enum OrderStatus {
+  CREATED
+  ASSIGNED
+  PICKED_UP
+  IN_TRANSIT
+  OUT_FOR_DELIVERY
+  DELIVERED
+  FAILED
+  RESCHEDULED
+  CANCELLED
+}
+
+enum NotificationChannel {
+  EMAIL
+  SMS
+}
+
+enum NotificationStatus {
+  PENDING
+  SENT
+  FAILED
+}
+
+enum InvoiceStatus {
+  ISSUED
+  CANCELLED
+}
+
+enum PaymentStatus {
+  PENDING
+  COMPLETED
+  REFUNDED
+}
+
+enum WebhookEventType {
+  ORDER_STATUS_CHANGED
+  INVOICE_ISSUED
+}
+
+enum WebhookSubscriptionStatus {
+  ACTIVE
+  DISABLED
+}
+
+enum WebhookDeliveryStatus {
+  PENDING
+  SENT
+  FAILED
+}
+
+// ----------------------------- MODELS -----------------------------
+
+model User {
+  id              String       @id @default(uuid())
+  name            String
+  email           String       @unique
+  passwordHash    String?      @map("password_hash")
+  authProvider    AuthProvider @default(LOCAL) @map("auth_provider")
+  googleId        String?      @unique @map("google_id")
+  role            Role
+  status          UserStatus   @default(ACTIVE)
+
+  mfaEnabled      Boolean      @default(false) @map("mfa_enabled")
+  mfaSecret       String?      @map("mfa_secret")
+  mfaBackupCodes  String[]     @map("mfa_backup_codes")
+
+  createdAt       DateTime     @default(now()) @map("created_at")
+  updatedAt       DateTime     @updatedAt @map("updated_at")
+
+  refreshTokens   RefreshToken[]
+  agent           Agent?
+  addresses       Address[]
+  ordersAsCustomer Order[]     @relation("CustomerOrders")
+  ordersCreated   Order[]      @relation("CreatedByUser")
+  assignmentsMade Assignment[] @relation("AssignedByUser")
+  trackingEvents  TrackingEvent[]
+  reschedulesRequested Reschedule[] @relation("RescheduleRequestedBy")
+  paymentsCollected Payment[]  @relation("PaymentCollectedBy")
+  webhookSubscriptions WebhookSubscription[]
+
+  @@map("users")
+}
+
+model RefreshToken {
+  id         String   @id @default(uuid())
+  userId     String   @map("user_id")
+  user       User     @relation(fields: [userId], references: [id])
+  tokenHash  String   @map("token_hash")
+  expiresAt  DateTime @map("expires_at")
+  revoked    Boolean  @default(false)
+  createdAt  DateTime @default(now()) @map("created_at")
+
+  @@map("refresh_tokens")
+}
+
+model Agent {
+  id                  String              @id @default(uuid())
+  userId              String              @unique @map("user_id")
+  user                User                @relation(fields: [userId], references: [id])
+  zoneId              String              @map("zone_id")
+  zone                Zone                @relation(fields: [zoneId], references: [id])
+  availabilityStatus  AvailabilityStatus  @default(OFFLINE) @map("availability_status")
+  createdAt           DateTime            @default(now()) @map("created_at")
+  updatedAt           DateTime            @updatedAt @map("updated_at")
+
+  assignments         Assignment[]
+
+  @@map("agents")
+}
+
+model Zone {
+  id       String         @id @default(uuid())
+  name     String
+  pincodes ZonePincode[]
+  agents   Agent[]
+  pickupOrders Order[]    @relation("PickupZone")
+  dropOrders   Order[]    @relation("DropZone")
+
+  @@map("zones")
+}
+
+model ZonePincode {
+  id      String @id @default(uuid())
+  zoneId  String @map("zone_id")
+  zone    Zone   @relation(fields: [zoneId], references: [id])
+  pincode String @unique
+
+  @@map("zone_pincodes")
+}
+
+model RateCard {
+  id             String          @id @default(uuid())
+  shipmentType   ShipmentType    @map("shipment_type")
+  orderType      OrderType       @map("order_type")
+  baseCharge     Decimal         @map("base_charge") @db.Decimal(10, 2)
+  perKgRate      Decimal         @map("per_kg_rate") @db.Decimal(10, 2)
+  version        Int
+  effectiveFrom  DateTime        @map("effective_from")
+  effectiveTo    DateTime?       @map("effective_to")
+  status         RateCardStatus  @default(ACTIVE)
+
+  @@index([shipmentType, orderType, status])
+  @@map("rate_cards")
+}
+
+model Configuration {
+  key   String @id
+  value String
+
+  @@map("configuration")
+}
+
+model Address {
+  id         String  @id @default(uuid())
+  customerId String? @map("customer_id")
+  customer   User?   @relation(fields: [customerId], references: [id])
+  line1      String
+  line2      String?
+  pincode    String
+
+  pickupOrders Order[] @relation("PickupAddress")
+  dropOrders   Order[] @relation("DropAddress")
+
+  @@map("addresses")
+}
+
+model Order {
+  id               String        @id @default(uuid())
+  trackingNumber   String        @unique @map("tracking_number")
+  customerId       String        @map("customer_id")
+  customer         User          @relation("CustomerOrders", fields: [customerId], references: [id])
+
+  pickupAddressId  String        @map("pickup_address_id")
+  pickupAddress    Address       @relation("PickupAddress", fields: [pickupAddressId], references: [id])
+  dropAddressId    String        @map("drop_address_id")
+  dropAddress      Address       @relation("DropAddress", fields: [dropAddressId], references: [id])
+
+  pickupZoneId     String        @map("pickup_zone_id")
+  pickupZone       Zone          @relation("PickupZone", fields: [pickupZoneId], references: [id])
+  dropZoneId       String        @map("drop_zone_id")
+  dropZone         Zone          @relation("DropZone", fields: [dropZoneId], references: [id])
+
+  orderType        OrderType     @map("order_type")
+  paymentType      PaymentMethod @map("payment_type")
+  buyerGstin       String?       @map("buyer_gstin")
+
+  lengthCm         Decimal       @map("length_cm") @db.Decimal(10, 2)
+  breadthCm        Decimal       @map("breadth_cm") @db.Decimal(10, 2)
+  heightCm         Decimal       @map("height_cm") @db.Decimal(10, 2)
+  actualWeightKg   Decimal       @map("actual_weight_kg") @db.Decimal(10, 2)
+
+  pricingSnapshot  Json          @map("pricing_snapshot")
+  status           OrderStatus   @default(CREATED)
+
+  createdBy        String        @map("created_by")
+  createdByUser    User          @relation("CreatedByUser", fields: [createdBy], references: [id])
+
+  createdAt        DateTime      @default(now()) @map("created_at")
+  updatedAt        DateTime      @updatedAt @map("updated_at")
+
+  assignments      Assignment[]
+  trackingEvents   TrackingEvent[]
+  notifications    Notification[]
+  reschedules      Reschedule[]
+  invoice          Invoice?
+  payments         Payment[]
+  webhookDeliveries WebhookDelivery[]
+
+  @@map("orders")
+}
+
+model Assignment {
+  id          String   @id @default(uuid())
+  orderId     String   @map("order_id")
+  order       Order    @relation(fields: [orderId], references: [id])
+  agentId     String   @map("agent_id")
+  agent       Agent    @relation(fields: [agentId], references: [id])
+  assignedAt  DateTime @default(now()) @map("assigned_at")
+  assignedBy  String?  @map("assigned_by")
+  assignedByUser User? @relation("AssignedByUser", fields: [assignedBy], references: [id])
+  reason      String
+  isActive    Boolean  @default(true) @map("is_active")
+
+  reschedulesAsOriginal Reschedule[] @relation("PreviousAssignment")
+
+  @@map("assignments")
+}
+
+model TrackingEvent {
+  id        String   @id @default(uuid())
+  orderId   String   @map("order_id")
+  order     Order    @relation(fields: [orderId], references: [id])
+  status    String
+  actorId   String   @map("actor_id")
+  actor     User     @relation(fields: [actorId], references: [id])
+  remarks   String?
+  metadata  Json?
+  timestamp DateTime @default(now())
+
+  @@map("tracking_events")
+}
+
+model Notification {
+  id      String              @id @default(uuid())
+  orderId String              @map("order_id")
+  order   Order               @relation(fields: [orderId], references: [id])
+  channel NotificationChannel
+  payload Json
+  status  NotificationStatus  @default(PENDING)
+  sentAt  DateTime?           @map("sent_at")
+
+  @@map("notifications")
+}
+
+model Reschedule {
+  id                     String     @id @default(uuid())
+  orderId                String     @map("order_id")
+  order                  Order      @relation(fields: [orderId], references: [id])
+  requestedDate          DateTime   @map("requested_date") @db.Date
+  requestedBy            String     @map("requested_by")
+  requestedByUser        User       @relation("RescheduleRequestedBy", fields: [requestedBy], references: [id])
+  previousAssignmentId   String?    @map("previous_assignment_id")
+  previousAssignment     Assignment? @relation("PreviousAssignment", fields: [previousAssignmentId], references: [id])
+  createdAt              DateTime   @default(now()) @map("created_at")
+
+  @@map("reschedules")
+}
+
+model Invoice {
+  id             String        @id @default(uuid())
+  orderId        String        @unique @map("order_id")
+  order          Order         @relation(fields: [orderId], references: [id])
+  invoiceNumber  String        @unique @map("invoice_number")
+  invoiceDate    DateTime      @default(now()) @map("invoice_date")
+  sellerGstin    String        @map("seller_gstin")
+  buyerGstin     String?       @map("buyer_gstin")
+  pickupState    String        @map("pickup_state")
+  dropState      String        @map("drop_state")
+  taxableValue   Decimal       @map("taxable_value") @db.Decimal(10, 2)
+  cgst           Decimal       @db.Decimal(10, 2)
+  sgst           Decimal       @db.Decimal(10, 2)
+  igst           Decimal       @db.Decimal(10, 2)
+  total          Decimal       @db.Decimal(10, 2)
+  status         InvoiceStatus @default(ISSUED)
+  createdAt      DateTime      @default(now()) @map("created_at")
+
+  payments       Payment[]
+
+  @@map("invoices")
+}
+
+model Payment {
+  id           String        @id @default(uuid())
+  orderId      String        @map("order_id")
+  order        Order         @relation(fields: [orderId], references: [id])
+  invoiceId    String?       @map("invoice_id")
+  invoice      Invoice?      @relation(fields: [invoiceId], references: [id])
+  amount       Decimal       @db.Decimal(10, 2)
+  method       PaymentMethod
+  status       PaymentStatus @default(PENDING)
+  collectedBy  String?       @map("collected_by")
+  collectedByUser User?      @relation("PaymentCollectedBy", fields: [collectedBy], references: [id])
+  collectedAt  DateTime?     @map("collected_at")
+  createdAt    DateTime      @default(now()) @map("created_at")
+
+  @@map("payments")
+}
+
+model IdempotencyKey {
+  key          String   @id
+  endpoint     String
+  requestHash  String   @map("request_hash")
+  responseBody Json     @map("response_body")
+  statusCode   Int      @map("status_code")
+  createdAt    DateTime @default(now()) @map("created_at")
+  expiresAt    DateTime @map("expires_at")
+
+  @@map("idempotency_keys")
+}
+
+model WebhookSubscription {
+  id          String                    @id @default(uuid())
+  ownerId     String                    @map("owner_id")
+  owner       User                      @relation(fields: [ownerId], references: [id])
+  url         String
+  secretEncrypted String                @map("secret_encrypted")   // <-- renamed from secretHash
+  eventTypes  WebhookEventType[]        @map("event_types")
+  status      WebhookSubscriptionStatus @default(ACTIVE)
+  createdAt   DateTime                  @default(now()) @map("created_at")
+
+  deliveries  WebhookDelivery[]
+
+  @@map("webhook_subscriptions")
+}
+
+model WebhookDelivery {
+  id             String                @id @default(uuid())
+  subscriptionId String                @map("subscription_id")
+  subscription   WebhookSubscription   @relation(fields: [subscriptionId], references: [id])
+  orderId        String?               @map("order_id")
+  order          Order?                @relation(fields: [orderId], references: [id])
+  eventType      WebhookEventType      @map("event_type")
+  payload        Json
+  attempt        Int                   @default(1)
+  status         WebhookDeliveryStatus @default(PENDING)
+  deliveredAt    DateTime?             @map("delivered_at")
+  createdAt      DateTime              @default(now()) @map("created_at")
+
+  @@map("webhook_deliveries")
+}
